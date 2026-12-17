@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TailKite</string>
+    <string name="vpn_notification_channel_name">TailKite VPN 隧道状态</string>
+    <string name="vpn_notification_channel_desc">显示 Tailscale VPN 连接状态与实时链路模式</string>
+</resources>

@@ -1,0 +1,12 @@
+diff --git a/libtailscale/tailscale.go b/libtailscale/tailscale.go
+index 8f36ed3..cb8b93b 100644
+--- a/libtailscale/tailscale.go
++++ b/libtailscale/tailscale.go
+@@ -38,6 +38,7 @@ func newApp(dataDir, directFileRoot string, hardwareAttestationPref bool, appCtx
+ 		dataDir:        dataDir,
+ 		appCtx:         appCtx,
+ 	}
++	globalApp.Store(a)
+ 	a.ready.Add(2)
+ 
+ 	a.store = newStateStore(a.appCtx)

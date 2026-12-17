@@ -1,0 +1,120 @@
+diff --git a/wgengine/magicsock/derp.go b/wgengine/magicsock/derp.go
+index b360202..e3e769d 100644
+--- a/wgengine/magicsock/derp.go
++++ b/wgengine/magicsock/derp.go
+@@ -693,6 +693,10 @@ func (c *Conn) runDerpWriter(ctx context.Context, dc *derphttp.Client, ch <-chan
+ 		case <-ctx.Done():
+ 			return
+ 		case wr := <-ch:
++			// Recheck packets queued before a live route-policy switch.
++			if !wr.isDisco && tailkiteDisablesDERPData() {
++				continue
++			}
+ 			err := dc.Send(wr.pubKey, wr.b)
+ 			if err != nil {
+ 				c.logf("magicsock: derp.Send(%v): %v", wr.addr, err)
+@@ -759,6 +763,9 @@ func (c *Conn) processDERPReadResult(dm derpReadResult, b []byte) (n int, ep *en
+ 		return 0, nil
+ 	}
+ 
++	if tailkiteDisablesDERPData() {
++		return 0, nil
++	}
+ 	if c.onDERPRecv != nil && c.onDERPRecv(regionID, dm.src, b[:n]) {
+ 		return 0, nil
+ 	}
+diff --git a/wgengine/magicsock/endpoint.go b/wgengine/magicsock/endpoint.go
+index 23fdc97..462fcdc 100644
+--- a/wgengine/magicsock/endpoint.go
++++ b/wgengine/magicsock/endpoint.go
+@@ -1066,7 +1066,7 @@ func (de *endpoint) discoPing(res *ipnstate.PingResult, size int, cb func(*ipnst
+ 	now := mono.Now()
+ 	udpAddr, derpAddr := de.addrForPingSizeLocked(now, size)
+ 
+-	if derpAddr.IsValid() {
++	if derpAddr.IsValid() && !tailkiteDisablesDERPData() {
+ 		de.startDiscoPingLocked(epAddr{ap: derpAddr}, now, pingCLI, size, resCB)
+ 	}
+ 
+@@ -1135,6 +1135,12 @@ func (de *endpoint) send(flow int, buffs [][]byte, offset int, forceMirror bool)
+ 	de.lastSendAny = now
+ 	de.mu.Unlock()
+ 
++	if tailkiteDisablesDERPData() {
++		derpAddr = netip.AddrPort{}
++		if !udpAddr.ap.IsValid() {
++			return errNoUDPOrDERP
++		}
++	}
+ 	if !udpAddr.ap.IsValid() && !derpAddr.IsValid() {
+ 		// Make a last ditch effort to see if we have a DERP route for them. If
+ 		// they contacted us over DERP and we don't know their UDP endpoints or
+diff --git a/wgengine/magicsock/magicsock.go b/wgengine/magicsock/magicsock.go
+index edda0be..d4d66da 100644
+--- a/wgengine/magicsock/magicsock.go
++++ b/wgengine/magicsock/magicsock.go
+@@ -1750,11 +1750,18 @@ func (c *Conn) sendUDPStd(addr netip.AddrPort, b []byte) (sent bool, err error)
+ // An example of when they might be different: sending to an
+ // IPv6 address when the local machine doesn't have IPv6 support
+ // returns (false, nil); it's not an error, but nothing was sent.
++// tailkiteDisablesDERPData leaves Disco available to establish direct paths.
++var tailkiteDisablesDERPData = envknob.RegisterBool("TS_TAILKITE_DISABLE_DERP_DATA")
++
+ func (c *Conn) sendAddr(addr netip.AddrPort, pubKey key.NodePublic, b []byte, isDisco bool, isGeneveEncap bool) (sent bool, err error) {
+ 	if addr.Addr() != tailcfg.DerpMagicIPAddr {
+ 		return c.sendUDP(addr, b, isDisco, isGeneveEncap)
+ 	}
+ 
++	if !isDisco && tailkiteDisablesDERPData() {
++		return false, errNoUDPOrDERP
++	}
++
+ 	regionID := tailcfg.DERPRegionID(addr.Port())
+ 	ch := c.derpWriteChanForRegion(regionID, pubKey)
+ 	if ch == nil {
+diff --git a/wgengine/magicsock/tailkite_routepolicy_test.go b/wgengine/magicsock/tailkite_routepolicy_test.go
+new file mode 100644
+index 0000000..52be0e8
+--- /dev/null
++++ b/wgengine/magicsock/tailkite_routepolicy_test.go
+@@ -0,0 +1,40 @@
++package magicsock
++
++import (
++	"errors"
++	"net/netip"
++	"testing"
++
++	"tailscale.com/envknob"
++	"tailscale.com/tailcfg"
++	"tailscale.com/types/key"
++)
++
++func TestTailkiteForceDirectBlocksDERPData(t *testing.T) {
++	const knob = "TS_TAILKITE_DISABLE_DERP_DATA"
++	envknob.SetenvForTest(t, knob, "true")
++
++	received := 0
++	c := &Conn{onDERPRecv: func(tailcfg.DERPRegionID, key.NodePublic, []byte) bool {
++		received++
++		return true
++	}}
++	derpAddr := netip.AddrPortFrom(tailcfg.DerpMagicIPAddr, 1)
++	if sent, err := c.sendAddr(derpAddr, key.NodePublic{}, []byte{1}, false, false); sent || !errors.Is(err, errNoUDPOrDERP) {
++		t.Fatalf("DERP data send = (%v, %v), want rejection", sent, err)
++	}
++	packet := derpReadResult{
++		regionID: 1,
++		n:        4,
++		copyBuf:  func(dst []byte) int { return copy(dst, []byte{1, 0, 0, 0}) },
++	}
++	if n, _ := c.processDERPReadResult(packet, make([]byte, 4)); n != 0 || received != 0 {
++		t.Fatalf("force direct delivered a DERP data packet: n=%d delivered=%d", n, received)
++	}
++
++	envknob.Setenv(knob, "false")
++	c.processDERPReadResult(packet, make([]byte, 4))
++	if received != 1 {
++		t.Fatalf("DERP receive after leaving force direct: delivered=%d, want 1", received)
++	}
++}
