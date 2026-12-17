@@ -4,6 +4,12 @@
 
 TailKite is an unofficial Android client for Tailscale. It connects to your tailnet through Android's VPN service and the Tailscale Go engine. The bundled build supports Android 8.0+ on ARM64 devices.
 
+## Screenshots
+
+![TailKite home screen showing the VPN, local network, direct route, and traffic chart](./docs/screenshots/home.png)
+
+The home screen uses fictional network and traffic data.
+
 ## Features
 
 - **Home** · Connect the VPN, inspect local and public IPs and STUN diagnostics, and monitor the selected peer's route, latency, packet loss, and traffic.

@@ -4,6 +4,12 @@
 
 TailKite 是一款非官方的 Tailscale Android 客户端，通过 Android VPN 服务和 Tailscale Go 内核连接 Tailnet。随项目提供的构建适用于 Android 8.0 及以上的 ARM64 设备。
 
+## 界面预览
+
+![TailKite 首页，显示 VPN、本机网络、直连路径和速率曲线](./docs/screenshots/home.png)
+
+首页使用虚构的网络与流量数据。
+
 ## 主要功能
 
 - **首页** · 连接 VPN，查看本机和公网 IP、STUN 探测结果，以及选中节点的路径、延迟、丢包和流量。
