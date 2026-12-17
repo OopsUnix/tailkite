@@ -25,8 +25,15 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
-      - name: Install Android SDK packages
-        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+      - name: Ensure Android SDK packages
+        shell: bash
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ||
+                ! -x "$ANDROID_HOME/build-tools/35.0.0/zipalign" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
+              --install "platforms;android-35" "build-tools;35.0.0"
+          fi
 
       - name: Test and build APK
         run: bash ./gradlew --no-daemon testDebugUnitTest assembleDebug
