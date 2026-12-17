@@ -1,0 +1,120 @@
+name: Android
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Install Android SDK packages
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Test and build APK
+        run: bash ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Build unsigned release APK
+        if: github.ref_type == 'tag'
+        run: bash ./gradlew --no-daemon assembleRelease
+
+      - name: Prepare release APK
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a version tag such as v1.0.0"
+            exit 1
+          fi
+          version=$(jq -er '.elements[0].versionName' app/build/outputs/apk/debug/output-metadata.json)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match app version v$version"
+            exit 1
+          fi
+
+          mkdir -p dist
+          if [[ -z "${RELEASE_KEYSTORE_BASE64}${RELEASE_STORE_PASSWORD}${RELEASE_KEY_ALIAS}${RELEASE_KEY_PASSWORD}" ]]; then
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/TailKite-$GITHUB_REF_NAME-arm64-debug.apk"
+            echo "::notice::Publishing a debug-signed APK. Its signing key can differ between runs."
+          elif [[ -n "$RELEASE_KEYSTORE_BASE64" && -n "$RELEASE_STORE_PASSWORD" &&
+                  -n "$RELEASE_KEY_ALIAS" && -n "$RELEASE_KEY_PASSWORD" ]]; then
+            keystore=$(mktemp)
+            trap 'rm -f "$keystore"' EXIT
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+
+            tools="$ANDROID_HOME/build-tools/35.0.0"
+            aligned="$RUNNER_TEMP/tailkite-aligned.apk"
+            apk="dist/TailKite-$GITHUB_REF_NAME-arm64.apk"
+            "$tools/zipalign" -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk "$aligned"
+            "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$RELEASE_KEY_ALIAS" \
+              --ks-pass env:RELEASE_STORE_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD \
+              --out "$apk" "$aligned"
+            "$tools/apksigner" verify "$apk"
+          else
+            echo "::error::Configure all four Android signing secrets or leave them all unset"
+            exit 1
+          fi
+
+      - name: Upload Debug APK to Actions
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tailkite-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Upload versioned APK to Actions
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tailkite-release
+          path: dist/*.apk
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: tailkite-release
+          path: dist
+
+      - name: Publish APK to GitHub Releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.apk
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.apk --verify-tag --generate-notes
+          fi
